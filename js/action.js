@@ -36,7 +36,7 @@ export async function renderAction(params) {
         ? Promise.resolve(state.messages)
         : api('GET', '/api/admin/moderation/chat-messages').then(m => { state.messages = m; return m; }),
       api('GET', `/api/admin/moderation/players/${playerPublicId}/ips`),
-      api('GET', `/api/players/${playerPublicId}/cheat-flag`).then(r => r.flag),
+      api('GET', `/api/cheat-flags?players=${playerPublicId}`).then(flags => flags[playerPublicId] ?? null),
     ]);
 
     const playerMessages = allMessages.filter(entry => entry.message.player?.publicId === playerPublicId);
