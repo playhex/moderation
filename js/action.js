@@ -8,6 +8,7 @@ export async function renderAction(params) {
 
   const playerPublicId = params.get('player');
   const fromMessageId = params.get('message');
+  const gamePublicId = params.get('game');
 
   if (!playerPublicId) { navigate('messages'); return; }
 
@@ -28,17 +29,18 @@ export async function renderAction(params) {
   });
 
   try {
-    const [player, pastActions, allMessages, playerIps] = await Promise.all([
+    const [player, pastActions, allMessages, playerIps, cheatFlag] = await Promise.all([
       api('GET', `/api/admin/moderation/players/${playerPublicId}`),
       api('GET', `/api/admin/moderation/players/${playerPublicId}/actions`),
       state.messages
         ? Promise.resolve(state.messages)
         : api('GET', '/api/admin/moderation/chat-messages').then(m => { state.messages = m; return m; }),
       api('GET', `/api/admin/moderation/players/${playerPublicId}/ips`),
+      api('GET', `/api/players/${playerPublicId}/cheat-flag`).then(r => r.flag),
     ]);
 
     const playerMessages = allMessages.filter(entry => entry.message.player?.publicId === playerPublicId);
-    renderForm(player, pastActions, playerMessages, fromMessageId, playerIps);
+    renderForm(player, pastActions, playerMessages, fromMessageId, playerIps, cheatFlag, gamePublicId);
   } catch (e) {
     document.getElementById('action-body').innerHTML =
       `<div class="alert alert-danger">${esc(e.message)}</div>`;
@@ -129,7 +131,114 @@ export function renderPlayerIps(playerIps) {
   </ul>`;
 }
 
-function renderForm(player, pastActions, playerMessages, fromMessageId, playerIps) {
+function renderCheatFlag(cheatFlag) {
+  if (!cheatFlag) {
+    return '<p class="text-muted small mb-3">Not currently flagged as cheater.</p>';
+  }
+
+  return `<p class="mb-3"><span class="badge text-bg-danger">Flagged as cheater until ${formatDate(cheatFlag.endsAt)}</span>
+    ${cheatFlag.restricted ? '<span class="badge text-bg-dark">restricted</span>' : '<span class="badge text-bg-secondary">not restricted</span>'}</p>`;
+}
+
+/**
+ * Flag as cheater, optionally on a game. See CheatService.flagCheater() on server for all actions.
+ */
+function renderCheatCard(player, cheatFlag, gamePublicId) {
+  return `<div class="card p-3 mt-4 border-danger">
+    <h6 class="text-uppercase text-danger mb-3">Flag as cheater</h6>
+    ${renderCheatFlag(cheatFlag)}
+    <div id="cheat-result"></div>
+    <div class="mb-3">
+      <label class="form-label" for="input-cheat-game">Game <span class="text-muted small">(optional, public id: becomes friendly, King of the Hill result voided, message in game chat)</span></label>
+      <input id="input-cheat-game" type="text" class="form-control font-monospace" value="${esc(gamePublicId ?? '')}" placeholder="Game public id">
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="input-cheat-reason">Reason <span class="text-muted small">(sent to the cheater only)</span></label>
+      <input id="input-cheat-reason" type="text" class="form-control" maxlength="255" placeholder="e.g. Used an AI during the game">
+    </div>
+    <div class="mb-3">
+      <div class="form-check form-check-inline">
+        <input class="form-check-input" type="radio" name="cheatType" id="radio-cheat-warn" value="warn">
+        <label class="form-check-label" for="radio-cheat-warn">Flag only <span class="text-muted small">(displayed, player warned)</span></label>
+      </div>
+      <div class="form-check form-check-inline">
+        <input class="form-check-input" type="radio" name="cheatType" id="radio-cheat-restrict" value="restrict" checked>
+        <label class="form-check-label text-danger" for="radio-cheat-restrict">Flag and block <span class="text-muted small">(no ranked games, tournaments, King of the Hill)</span></label>
+      </div>
+    </div>
+    <div class="mb-3">
+      <label class="form-label" for="input-cheat-days">Duration</label>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <input id="input-cheat-days" type="number" class="form-control" min="1" max="365" value="182" style="max-width:100px">
+        <span class="text-muted">days</span>
+        ${[[3, '3 days'], [7, '1 week'], [30, '1 month'], [91, '3 months'], [182, '6 months'], [365, '1 year']].map(([days, label]) =>
+          `<button type="button" class="btn btn-sm btn-outline-secondary btn-cheat-days" data-days="${days}">${label}</button>`
+        ).join('')}
+      </div>
+      <div id="cheat-ends-at" class="form-text"></div>
+    </div>
+    <button id="btn-cheat-submit" class="btn btn-danger">Flag ${esc(player.pseudo)} as cheater</button>
+  </div>`;
+}
+
+function bindCheatCard(player) {
+  const daysInput = document.getElementById('input-cheat-days');
+  const endsAt = document.getElementById('cheat-ends-at');
+  const updateEndsAt = () => {
+    const days = parseInt(daysInput.value, 10);
+    endsAt.textContent = days > 0 ? `Until ${formatDate(new Date(Date.now() + days * 86400000))}` : '';
+  };
+
+  document.querySelectorAll('.btn-cheat-days').forEach(button => button.addEventListener('click', () => {
+    daysInput.value = button.dataset.days;
+    updateEndsAt();
+  }));
+
+  daysInput.addEventListener('input', updateEndsAt);
+  updateEndsAt();
+
+  document.getElementById('btn-cheat-submit').addEventListener('click', () => submitCheat(player));
+}
+
+async function submitCheat(player) {
+  const gamePublicId = document.getElementById('input-cheat-game').value.trim();
+  const reason = document.getElementById('input-cheat-reason').value.trim();
+  const restricted = document.getElementById('radio-cheat-restrict').checked;
+  const days = parseInt(document.getElementById('input-cheat-days').value, 10);
+  const resultEl = document.getElementById('cheat-result');
+
+  if (!reason) {
+    resultEl.innerHTML = '<div class="alert alert-danger">Please write a reason.</div>';
+    return;
+  }
+
+  if (!(days >= 1 && days <= 365)) {
+    resultEl.innerHTML = '<div class="alert alert-danger">Duration must be between 1 and 365 days.</div>';
+    return;
+  }
+
+  const summary = `Flag ${player.pseudo} as cheater for ${days} days${restricted ? ', and block' : ''}${gamePublicId ? ` on game ${gamePublicId.slice(0, 8)}` : ''}?`;
+
+  if (!confirm(summary)) {
+    return;
+  }
+
+  resultEl.innerHTML = '<div class="text-muted"><div class="spinner-border spinner-border-sm me-2"></div>Submitting…</div>';
+
+  const path = gamePublicId
+    ? `/api/admin/games/${encodeURIComponent(gamePublicId)}/players/${player.publicId}/cheat`
+    : `/api/admin/players/${player.publicId}/cheat`;
+
+  try {
+    const playerCheat = await api('POST', path, { reason, restricted, days });
+
+    resultEl.innerHTML = `<div class="alert alert-success">Flagged as cheater until ${formatDate(playerCheat.endsAt)}.</div>`;
+  } catch (e) {
+    resultEl.innerHTML = `<div class="alert alert-danger">Error: ${esc(e.message)}</div>`;
+  }
+}
+
+function renderForm(player, pastActions, playerMessages, fromMessageId, playerIps, cheatFlag, gamePublicId) {
   const reasonOptions = '<option value="">— none —</option>'
     + Object.entries(REASONS).map(([value, label]) =>
         `<option value="${esc(value)}">${esc(label)}</option>`
@@ -246,8 +355,11 @@ function renderForm(player, pastActions, playerMessages, fromMessageId, playerIp
           </div>
           <button id="btn-submit" class="btn btn-warning">Submit moderation action</button>
         </div>
+        ${renderCheatCard(player, cheatFlag, gamePublicId)}
       </div>
     </div>`;
+
+  bindCheatCard(player);
 
   document.getElementById('btn-select-all')?.addEventListener('click', () =>
     document.querySelectorAll('.msg-checkbox').forEach(cb => cb.checked = true));

@@ -24,10 +24,22 @@ function gameUrl(publicId) {
   return `${esc(state.apiBase)}/games/${esc(publicId)}`;
 }
 
-function playerLink(player) {
+/** Link to take action page, with game prefilled to flag as cheater on it. */
+function actionUrl(player, gamePublicId = null) {
+  return `#/action?player=${esc(player.publicId)}${gamePublicId ? `&game=${esc(gamePublicId)}` : ''}`;
+}
+
+function playerLink(player, gamePublicId = null) {
   if (!player) return '<span class="fst-italic text-muted">anonymous</span>';
 
-  return `<a href="#/action?player=${esc(player.publicId)}">${esc(player.pseudo)}</a>${player.isGuest ? ' <span class="badge text-bg-secondary">guest</span>' : ''}`;
+  return `<a href="${actionUrl(player, gamePublicId)}">${esc(player.pseudo)}</a>${player.isGuest ? ' <span class="badge text-bg-secondary">guest</span>' : ''}`;
+}
+
+/** Flagged game public id if player plays it, to prefill it on take action page. */
+function flaggedGameOf(flag, player) {
+  return player && flag.flaggedGame.players.some(p => p.publicId === player.publicId)
+    ? flag.flaggedGame.publicId
+    : null;
 }
 
 const RED = '#dc3545';
@@ -147,7 +159,7 @@ function renderList(flags) {
     const ip = !flag.player && flag.ip ? ` <code class="small">${esc(flag.ip)}</code>` : '';
 
     return `<tr class="${[isSeparator ? 'unread-separator' : '', isOld ? 'opacity-50' : ''].filter(Boolean).join(' ')}">
-      <td>${playerLink(flag.player)}${ip}${ownGame}</td>
+      <td>${playerLink(flag.player, flaggedGameOf(flag, flag.player))}${ip}${ownGame}</td>
       <td>
         <a href="${gameUrl(flag.flaggedGame.publicId)}" target="_blank">${esc(flag.flaggedGame.publicId.slice(0, 8))}</a>
         <span class="text-muted small">${gamePlayers(flag.flaggedGame)}</span>
@@ -267,7 +279,7 @@ function renderGameInfo(game) {
     <dt class="col-4 text-muted">Game</dt>
     <dd class="col-8"><a href="${gameUrl(game.publicId)}" target="_blank">${esc(game.publicId)}</a></dd>
     <dt class="col-4 text-muted">Players</dt>
-    <dd class="col-8 fs-6">${game.players.map((p, i) => `<div>${stone(i)}${p.isBot ? esc(p.pseudo) : playerLink(p)}</div>`).join('')}</dd>
+    <dd class="col-8 fs-6">${game.players.map((p, i) => `<div>${stone(i)}${p.isBot ? esc(p.pseudo) : playerLink(p, game.publicId)}</div>`).join('')}</dd>
     <dt class="col-4 text-muted">Winner</dt>
     <dd class="col-8">${game.winner === null || game.winner === undefined
       ? '<span class="text-muted">—</span>'
@@ -291,7 +303,7 @@ function renderIpPlayers(flag, flaggedPlayerIds) {
   const players = flag.ipPlayers.length
     ? `<ul class="list-unstyled small mb-0 mt-2">
         ${flag.ipPlayers.map(({ player, lastUsedAt }) => `<li class="mb-1">
-          ${playerLink(player)}
+          ${playerLink(player, flaggedGameOf(flag, player))}
           ${flaggedPlayerIds.has(player.publicId) ? '<span class="badge text-bg-danger ms-1">plays flagged game</span>' : ''}
           <span class="text-muted ms-1">— last used ${formatDate(lastUsedAt)}</span>
         </li>`).join('')}
@@ -361,8 +373,8 @@ function renderDetails(flag) {
         <div class="card p-3 mb-4">
           <h6 class="text-uppercase text-muted mb-3">Player</h6>
           <div class="mb-3">
-            ${playerLink(flag.player)}
-            ${flag.player ? `<a class="text-warning text-decoration-none small ms-2" href="#/action?player=${esc(flag.player.publicId)}">Take action</a>` : ''}
+            ${playerLink(flag.player, flaggedGameOf(flag, flag.player))}
+            ${flag.player ? `<a class="text-warning text-decoration-none small ms-2" href="${actionUrl(flag.player, flaggedGameOf(flag, flag.player))}">Take action</a>` : ''}
           </div>
           ${flag.player ? `<h6 class="text-muted small">Known IPs</h6>${renderPlayerIps(flag.playerIps)}` : ''}
         </div>
